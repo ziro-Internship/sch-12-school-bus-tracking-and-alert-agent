@@ -72,4 +72,5 @@ def test_ops_tools_registered_and_approval_gated():
     ev = json.loads(
         schedule_transport_event.invoke({"title": "Demo Event", "event_date": "2026-12-25"})
     )
-    assert ev["title"] == "Demo Event
+    assert ev["title"] == "Demo Event"
+    

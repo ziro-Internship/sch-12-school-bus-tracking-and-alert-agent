@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from langchain_core.messages import HumanMessage
+
 from app.llm import OfflineLLM, invoke_with_structured_output
 from app.schemas import AgentReply
 from app.tools import TOOLS
@@ -14,9 +16,7 @@ def test_system_prompt_exists_and_has_rules():
 
 def test_offline_llm_binds_and_calls_bus_tool():
     llm = OfflineLLM().bind_tools(TOOLS)
-    msg = llm.invoke([{"role": "user", "content": "check bus 101"}]) if False else llm.invoke(
-        [__import__("langchain_core.messages", fromlist=["HumanMessage"]).HumanMessage(content="check bus 101")]
-    )
+    msg = llm.invoke([HumanMessage(content="check bus 101")])
     assert msg.tool_calls
     assert msg.tool_calls[0]["name"] == "get_bus_status"
     assert msg.tool_calls[0]["args"]["bus_id"] == 101

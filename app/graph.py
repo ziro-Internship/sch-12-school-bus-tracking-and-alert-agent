@@ -1,74 +1,93 @@
-"""The agent graph (Days 5, 9-11).
+from __future__ import annotations
 
-    START -> agent -> (tool call?) -> approval -> tools -> agent -> ... -> END
-
-- agent:    the LLM reads the chat and either answers or asks for a tool.
-- approval: risky tools (NEEDS_APPROVAL) stop here until state["approved"] is True.
-- tools:    runs the tool and gives the result back to the agent.
-"""
 from pathlib import Path
+from typing import Literal
 
-from langchain_core.messages import AIMessage, SystemMessage
-from langgraph.checkpoint.memory import MemorySaver
+from langchain_core.messages import SystemMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 
 from app.llm import get_llm
 from app.state import AgentState
-from app.tools import NEEDS_APPROVAL, TOOLS
+from app.tools import TOOLS
 
-SYSTEM_PROMPT = (Path(__file__).parent / "prompts" / "system.md").read_text(encoding="utf-8")
-
-
-def build_graph(llm=None, checkpointer=None):
-    model = (llm or get_llm()).bind_tools(TOOLS)
-
-    def agent(state: AgentState):
-        reply = model.invoke([SystemMessage(content=SYSTEM_PROMPT), *state["messages"]])
-        return {"messages": [reply]}
-
-    def after_agent(state: AgentState):
-        last = state["messages"][-1]
-        return "approval" if isinstance(last, AIMessage) and last.tool_calls else END
-
-    def approval(state: AgentState):
-        calls = state["messages"][-1].tool_calls
-        risky = [c for c in calls if c["name"] in NEEDS_APPROVAL]
-        if risky and not state.get("approved"):
-            return {"pending_action": risky[0]}
-        return {"pending_action": None, "approved": False}
-
-    def after_approval(state: AgentState):
-        return END if state.get("pending_action") else "tools"
-
-    g = StateGraph(AgentState)
-    g.add_node("agent", agent)
-    g.add_node("approval", approval)
-    g.add_node("tools", ToolNode(TOOLS))
-    g.add_edge(START, "agent")
-    g.add_conditional_edges("agent", after_agent, ["approval", END])
-    g.add_conditional_edges("approval", after_approval, ["tools", END])
-    g.add_edge("tools", "agent")
-    return g.compile(checkpointer=checkpointer or MemorySaver())
+_PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "system.md"
+_MAX_TOOL_TURNS = 6
 
 
-if __name__ == "__main__":
-    from dotenv import load_dotenv
-    from langchain_core.messages import HumanMessage
+def load_system_prompt() -> str:
+    if _PROMPT_PATH.exists():
+        return _PROMPT_PATH.read_text(encoding="utf-8").strip()
+    return (
+        "You are BusTrack Assistant. Use tools to check bus status, "
+        "respect privacy, and keep risky actions behind human approval."
+    )
 
-    load_dotenv()
-    graph = build_graph()
-    config = {"configurable": {"thread_id": "cli"}}
-    print("Type a message (Ctrl+C to stop).")
-    while True:
-        out = graph.invoke({"messages": [HumanMessage(content=input("> "))]}, config)
-        if out.get("pending_action"):
-            print(f"Needs your approval: {out['pending_action']}")
-            if input("Approve? (y/n) ").strip().lower() == "y":
-                graph.update_state(config, {"approved": True}, as_node="agent")
-                out = graph.invoke(None, config)
-            else:
-                graph.update_state(config, {"pending_action": None})
-                print("Okay, cancelled.")
-                continue
-        print(out["messages"][-1].content)
+
+def assistant_node(state: AgentState) -> AgentState:
+    llm = get_llm().bind_tools(TOOLS)
+    messages = list(state.get("messages", []))
+    system_prompt = load_system_prompt()
+
+    if not messages or not isinstance(messages[0], SystemMessage):
+        messages = [SystemMessage(content=system_prompt), *messages]
+
+    response = llm.invoke(messages)
+    bus_id = state.get("bus_id")
+    for call in getattr(response, "tool_calls", None) or []:
+        args = call.get("args") or {}
+        if "bus_id" in args and args["bus_id"] is not None:
+            try:
+                bus_id = int(args["bus_id"])
+            except (TypeError, ValueError):
+                pass
+
+    return {
+        "messages": [response],
+        "bus_id": bus_id,
+        "turn_count": int(state.get("turn_count", 0)) + 1,
+    }
+
+
+def tools_node(state: AgentState) -> AgentState:
+    messages = state.get("messages", [])
+    last = messages[-1] if messages else None
+    tool_calls = getattr(last, "tool_calls", None) or []
+    if not tool_calls:
+        return {"messages": []}
+
+    runner = ToolNode(TOOLS)
+    return runner.invoke(state)
+
+
+def route_after_assistant(state: AgentState) -> Literal["tools", "__end__"]:
+    if int(state.get("turn_count", 0)) >= _MAX_TOOL_TURNS:
+        return END
+
+    messages = state.get("messages", [])
+    last = messages[-1] if messages else None
+    tool_calls = getattr(last, "tool_calls", None) or []
+    if tool_calls:
+        return "tools"
+    return END
+
+
+def build_graph():
+    builder = StateGraph(AgentState)
+    builder.add_node("assistant", assistant_node)
+    builder.add_node("tools", tools_node)
+
+    builder.add_edge(START, "assistant")
+    builder.add_conditional_edges(
+        "assistant",
+        route_after_assistant,
+        {
+            "tools": "tools",
+            END: END,
+        },
+    )
+    builder.add_edge("tools", "assistant")
+    return builder.compile()
+
+
+graph = build_graph()

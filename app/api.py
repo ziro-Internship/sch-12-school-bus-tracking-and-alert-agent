@@ -73,8 +73,8 @@ def _run_turn(thread_id: str, user_text: str) -> dict[str, Any]:
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
+def health() -> dict[str, bool]:
+    return {"ok": True}
 
 
 @app.post("/chat")

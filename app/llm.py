@@ -43,8 +43,7 @@ class OfflineLLM:
         found = re.search(r"(?:find|look ?up|search)\s+(.+)", text, re.I)
         if found:
             query = found.group(1).strip(" .?!")
-            tool_name = "search_transport" if self._has_tool("search_transport") else "lookup_record"
-            return _call(tool_name, {"query": query})
+            return _call("lookup_record", {"query": query})
 
         sent = re.search(r"(?:send|message)\s+(\w+)\s*[:,-]\s*(.+)", text, re.I)
         if sent:

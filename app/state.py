@@ -11,6 +11,7 @@ class AgentState(TypedDict, total=False):
     messages: Annotated[list[BaseMessage], add_messages]
     pending_action: Optional[dict[str, Any]]
     pending_approval: Optional[dict[str, Any]]
+    approved: Optional[bool]
     approval_status: Optional[str]
     bus_id: Optional[int]
     intent: Optional[str]

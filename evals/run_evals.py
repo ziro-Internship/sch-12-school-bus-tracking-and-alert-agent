@@ -43,6 +43,7 @@ def load_cases(path: Path) -> list[dict[str, Any]]:
     return cases
 
 
+
 def run_case(c: dict[str, Any]) -> tuple[bool, str]:
     ctype = c.get("type", "channel")
     if ctype == "health":
@@ -129,3 +130,11 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))

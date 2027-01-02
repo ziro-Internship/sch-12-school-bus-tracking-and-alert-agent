@@ -2,9 +2,14 @@
 
 import json
 import re
+import sys
 from datetime import date
 from pathlib import Path
 from typing import Any
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 from fastapi.testclient import TestClient
 
@@ -41,7 +46,6 @@ def load_cases(path: Path) -> list[dict[str, Any]]:
     if current:
         cases.append(current)
     return cases
-
 
 
 def run_case(c: dict[str, Any]) -> tuple[bool, str]:
@@ -130,11 +134,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-from __future__ import annotations
-
-import sys
-from pathlib import Path
-
-ROOT_DIR = Path(__file__).resolve().parent.parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))

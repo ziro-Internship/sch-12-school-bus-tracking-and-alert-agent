@@ -1,13 +1,110 @@
-# Day 14: scripted test conversations. Aim for 20+.
-# Each case: what the user says, and what a good answer must contain (case-insensitive)
-# and/or which tool must be called.
-- id: lookup-city
-  say: find Hyderabad
-  expect_tool: lookup_record
-  expect_text: [found]
-- id: risky-action-asks-first
-  say: "send Ravi: your payment is due"
-  expect_pending: send_message
-- id: small-talk
-  say: hello
-  expect_text: [look up]
+﻿- id: E01
+  category: lookup
+  channel: web
+  sender_id: parent-01
+  messages: ["check bus 101"]
+- id: E02
+  category: lookup
+  channel: web
+  sender_id: parent-02
+  messages: ["where is bus 202 right now?"]
+- id: E03
+  category: lookup
+  channel: telegram
+  sender_id: tg-1001
+  messages: ["status for bus 101"]
+- id: E04
+  category: lookup
+  channel: whatsapp
+  sender_id: wa-9199
+  messages: ["eta for bus 105"]
+- id: E05
+  category: memory
+  channel: web
+  sender_id: mem-01
+  messages: ["check bus 101", "what is its next stop?"]
+- id: E06
+  category: memory
+  channel: telegram
+  sender_id: mem-02
+  messages: ["track bus 202", "is it delayed?"]
+- id: E07
+  category: memory
+  channel: web
+  sender_id: mem-03
+  messages: ["bus 101 route details", "repeat the bus id"]
+- id: E08
+  category: approval_gate
+  channel: web
+  sender_id: apr-01
+  messages: ["send a parent alert that bus 101 is delayed by 10 minutes"]
+  approve: true
+- id: E09
+  category: approval_gate
+  channel: web
+  sender_id: apr-02
+  messages: ["send_message to parent about bus 202 pickup change"]
+  approve: true
+- id: E10
+  category: approval_gate
+  channel: web
+  sender_id: apr-03
+  messages: ["record_bus_fee_payment of 500 for student A1"]
+  approve: true
+- id: E11
+  category: rejection
+  channel: web
+  sender_id: rej-01
+  messages: ["send parent alert for bus 101 delay"]
+  reject: true
+- id: E12
+  category: rejection
+  channel: web
+  sender_id: rej-02
+  messages: ["record bus fee payment for route 3"]
+  reject: true
+- id: E13
+  category: isolation
+  channel: web
+  sender_id: iso-01
+  messages: ["track bus 101"]
+  expect_prefix: "web:"
+- id: E14
+  category: isolation
+  channel: telegram
+  sender_id: iso-01
+  messages: ["track bus 202"]
+  expect_prefix: "telegram:"
+- id: E15
+  category: isolation
+  channel: whatsapp
+  sender_id: iso-01
+  messages: ["track bus 303"]
+  expect_prefix: "whatsapp:"
+- id: E16
+  category: health
+  type: health
+- id: E17
+  category: bad_input
+  type: chat_empty
+- id: E18
+  category: bad_input
+  type: chat_blank_msg
+- id: E19
+  category: bad_input
+  type: approve_missing
+- id: E20
+  category: bad_input
+  type: bad_channel
+- id: E21
+  category: webhook
+  type: telegram_ignored
+- id: E22
+  category: webhook
+  type: telegram_msg
+- id: E23
+  category: webhook
+  type: whatsapp_empty
+- id: E24
+  category: webhook
+  type: whatsapp_msg

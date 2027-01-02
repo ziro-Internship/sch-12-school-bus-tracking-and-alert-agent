@@ -1,6 +1,8 @@
 ﻿from __future__ import annotations
 
 import json
+import re
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -9,124 +11,120 @@ from fastapi.testclient import TestClient
 from app.api import app
 
 client = TestClient(app)
-CASES_PATH = Path("evals/cases.json")
+CONV_PATH = Path("evals/conversations.yaml")
 REPORT_PATH = Path("EVALS.md")
 
 
-def run_case(case: dict[str, Any]) -> tuple[bool, str]:
-    ctype = case.get("type", "channel_turn")
+def load_cases(path: Path) -> list[dict[str, Any]]:
+    cases: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("- id:"):
+            if current:
+                cases.append(current)
+            current = {"id": line.split(":", 1)[1].strip()}
+        elif current is not None and ":" in line:
+            key, val = line.split(":", 1)
+            key = key.strip()
+            val = val.strip()
+            if val.startswith("[") and val.endswith("]"):
+                current[key] = json.loads(val)
+            elif val.lower() == "true":
+                current[key] = True
+            elif val.lower() == "false":
+                current[key] = False
+            else:
+                current[key] = val.strip('"').strip("'")
+    if current:
+        cases.append(current)
+    return cases
 
+
+def run_case(c: dict[str, Any]) -> tuple[bool, str]:
+    ctype = c.get("type", "channel")
     if ctype == "health":
-        resp = client.get("/health")
-        ok = resp.status_code == case["expect_status"] and resp.json() == case["expect_json"]
-        return ok, f"status={resp.status_code} body={resp.json()}"
+        r = client.get("/health")
+        return r.status_code == 200 and r.json() == {"ok": True}, f"health={r.status_code}"
+    if ctype == "chat_empty":
+        r = client.post("/chat", json={"thread_id": "", "message": "   "})
+        return r.status_code in (400, 422), f"status={r.status_code}"
+    if ctype == "chat_blank_msg":
+        r = client.post("/chat", json={"thread_id": "valid-1", "message": ""})
+        return r.status_code in (400, 422), f"status={r.status_code}"
+    if ctype == "approve_missing":
+        r = client.post("/approve", json={"thread_id": "missing-999", "approve": True})
+        return r.status_code == 404, f"status={r.status_code}"
+    if ctype == "bad_channel":
+        r = client.post("/channels/message", json={"channel": "sms", "sender_id": "u1", "text": "hi"})
+        return r.status_code == 422, f"status={r.status_code}"
+    if ctype == "telegram_ignored":
+        r = client.post("/webhooks/telegram", json={"update_id": 12345})
+        return r.status_code == 200 and r.json().get("ignored") is True, "ignored"
+    if ctype == "telegram_msg":
+        r = client.post("/webhooks/telegram", json={"message": {"chat": {"id": 777}, "text": "check bus 101"}})
+        return r.status_code == 200, f"status={r.status_code}"
+    if ctype == "whatsapp_empty":
+        r = client.post("/webhooks/whatsapp", data={"From": "whatsapp:+919999999999", "Body": ""})
+        return r.status_code == 200 and "<Response>" in r.text, "twiml_empty"
+    if ctype == "whatsapp_msg":
+        r = client.post("/webhooks/whatsapp", data={"From": "whatsapp:+919999999999", "Body": "check bus 101"})
+        return r.status_code == 200 and "<Response>" in r.text, "twiml_reply"
 
-    if ctype == "chat_raw":
-        resp = client.post("/chat", json=case["payload"])
-        expected = case["expect_status"]
-        ok = resp.status_code in expected if isinstance(expected, list) else resp.status_code == expected
-        return ok, f"status={resp.status_code}"
-
-    if ctype == "approve_raw":
-        resp = client.post("/approve", json=case["payload"])
-        ok = resp.status_code == case["expect_status"]
-        return ok, f"status={resp.status_code}"
-
-    if ctype == "channel_raw":
-        resp = client.post("/channels/message", json=case["payload"])
-        ok = resp.status_code == case["expect_status"]
-        return ok, f"status={resp.status_code}"
-
-    if ctype == "telegram_raw":
-        resp = client.post("/webhooks/telegram", json=case["payload"])
-        ok = resp.status_code == case["expect_status"]
-        if case.get("expect_ignored"):
-            ok = ok and resp.json().get("ignored") is True
-        return ok, f"status={resp.status_code} keys={list(resp.json().keys())}"
-
-    if ctype == "whatsapp_raw":
-        resp = client.post("/webhooks/whatsapp", data=case["data"])
-        ok = resp.status_code == case["expect_status"]
-        if case.get("expect_xml"):
-            ok = ok and "<Response>" in resp.text
-        return ok, f"status={resp.status_code} xml={'<Response>' in resp.text}"
-
-    # Default: multi-turn channel conversation
-    last_resp = None
-    for msg in case["messages"]:
-        last_resp = client.post(
+    last = None
+    for msg in c.get("messages", []):
+        last = client.post(
             "/channels/message",
-            json={
-                "channel": case["channel"],
-                "sender_id": case["sender_id"],
-                "text": msg,
-            },
+            json={"channel": c["channel"], "sender_id": c["sender_id"], "text": msg},
         )
-        if last_resp.status_code != case.get("expect_status", 200):
-            return False, f"status={last_resp.status_code}"
-
-    data = last_resp.json() if last_resp is not None else {}
-
-    if "expect_thread_prefix" in case:
-        if not str(data.get("thread_id", "")).startswith(case["expect_thread_prefix"]):
-            return False, f"unexpected thread_id={data.get('thread_id')}"
-
-    if case.get("reject_after"):
-        rej = client.post("/approve", json={"thread_id": data["thread_id"], "approve": False})
-        ok = rej.status_code == 200 and rej.json().get("status") == "rejected"
-        return ok, f"reject_status={rej.status_code} state={rej.json().get('status')}"
-
-    if case.get("expect_approve_flow"):
-        apr = client.post("/approve", json={"thread_id": data["thread_id"], "approve": True})
-        ok = apr.status_code == 200 and apr.json().get("status") == "approved"
-        return ok, f"approve_status={apr.status_code} state={apr.json().get('status')}"
-
-    return True, f"status=200 thread_id={data.get('thread_id')}"
+        if last.status_code != 200:
+            return False, f"status={last.status_code}"
+    data = last.json() if last is not None else {}
+    tid = str(data.get("thread_id", ""))
+    if "expect_prefix" in c and not tid.startswith(c["expect_prefix"]):
+        return False, f"bad_thread={tid}"
+    if c.get("reject"):
+        r = client.post("/approve", json={"thread_id": tid, "approve": False})
+        return r.status_code == 200 and r.json().get("status") == "rejected", "rejected"
+    if c.get("approve"):
+        r = client.post("/approve", json={"thread_id": tid, "approve": True})
+        return r.status_code == 200 and r.json().get("status") == "approved", "approved"
+    return True, f"thread={tid}"
 
 
 def main() -> None:
-    cases = json.loads(CASES_PATH.read_text(encoding="utf-8"))
-    results = []
+    cases = load_cases(CONV_PATH)
     passed = 0
-
+    failures: list[str] = []
     for c in cases:
         ok, detail = run_case(c)
         if ok:
             passed += 1
-        results.append((c["id"], c["category"], "PASS" if ok else "FAIL", detail))
+        else:
+            failures.append(f"{c['id']}:{detail}")
 
-    total = len(results)
-    rate = (passed / total * 100) if total else 0.0
+    total = len(cases)
+    rate = f"{(passed / total * 100):.1f}%" if total else "0.0%"
+    fail_summary = ", ".join(failures[:3]) if failures else "None"
+    fix_summary = "Investigate failing cases" if failures else "All scripted evals green"
+    run_row = f"| v1 | {date.today().isoformat()} | {rate} ({passed}/{total}) | {fail_summary} | {fix_summary} |"
 
-    lines = [
-        "# EVALS.md — School Bus Tracking & Alert Agent",
-        "",
-        f"**Date:** 2026-12-27  ",
-        f"**Total Cases:** {total}  ",
-        f"**Passed:** {passed}  ",
-        f"**Failed:** {total - passed}  ",
-        f"**Pass Rate:** {rate:.1f}%",
-        "",
-        "## Results Summary",
-        "",
-        "| ID | Category | Result | Details |",
-        "| --- | --- | --- | --- |",
-    ]
-    for cid, cat, res, detail in results:
-        lines.append(f"| {cid} | {cat} | {res} | {detail} |")
-
-    lines.extend([
-        "",
-        "## How to Re-run",
-        "",
-        "```bash",
-        "python evals/run_evals.py",
-        "```",
-        "",
-    ])
-
-    REPORT_PATH.write_text("\n".join(lines), encoding="utf-8")
-    print(f"Evals complete: {passed}/{total} passed ({rate:.1f}%) -> {REPORT_PATH}")
+    existing = REPORT_PATH.read_text(encoding="utf-8") if REPORT_PATH.exists() else ""
+    if "| v1 |" in existing:
+        updated = re.sub(r"\| v1 \|[^\n]*", run_row, existing, count=1)
+    else:
+        updated = (
+            "# Evals (Days 14-15)\n\n"
+            "Test conversations: `evals/conversations.yaml` (24 cases). Run `python evals/run_evals.py`.\n\n"
+            "| Run | Date | Pass rate | Main failures | Fix |\n"
+            "|---|---|---|---|---|\n"
+            f"{run_row}\n"
+            "| v2 (after tracing) | | | | |\n"
+        )
+    REPORT_PATH.write_text(updated, encoding="utf-8")
+    print(f"Evals complete: {passed}/{total} ({rate})")
 
 
 if __name__ == "__main__":

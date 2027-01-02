@@ -1,9 +1,10 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Literal
 
-from langchain_core.messages import SystemMessage
+from langchain_core.messages import AIMessage, SystemMessage
+from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 
@@ -54,14 +55,32 @@ def _make_assistant_node(llm=None):
 
 
 def tools_node(state: AgentState) -> AgentState:
-    messages = state.get("messages", [])
+    messages = list(state.get("messages", []))
     last = messages[-1] if messages else None
     tool_calls = getattr(last, "tool_calls", None) or []
+
+    pending = state.get("pending_action")
+    if not tool_calls and pending and state.get("approved") is True:
+        ai_msg = AIMessage(content="", tool_calls=[pending])
+        runner = ToolNode(TOOLS)
+        result = runner.invoke({"messages": [*messages, ai_msg]})
+        return {
+            "messages": [ai_msg, *result.get("messages", [])],
+            "pending_action": None,
+            "pending_approval": None,
+            "approval_status": "approved",
+        }
+
     if not tool_calls:
         return {"messages": []}
 
     runner = ToolNode(TOOLS)
-    return runner.invoke(state)
+    result = runner.invoke(state)
+    return {
+        "messages": result.get("messages", []),
+        "pending_action": None,
+        "pending_approval": None,
+    }
 
 
 def route_after_assistant(state: AgentState) -> Literal["tools", "approval", "__end__"]:
@@ -75,6 +94,8 @@ def route_after_assistant(state: AgentState) -> Literal["tools", "approval", "__
         return END
 
     if any(call.get("name") in _RISKY_TOOLS for call in tool_calls):
+        if state.get("approved") is True:
+            return "tools"
         return "approval"
     return "tools"
 
@@ -87,19 +108,20 @@ def approval_node(state: AgentState) -> AgentState:
     return {
         "pending_action": risky,
         "pending_approval": risky,
+        "approved": None,
         "approval_status": "pending",
     }
 
 
-def build_graph(llm: Any = None):
+def build_graph(llm: Any = None, checkpointer: Any = None):
     builder = StateGraph(AgentState)
-    builder.add_node("assistant", _make_assistant_node(llm))
+    builder.add_node("agent", _make_assistant_node(llm))
     builder.add_node("tools", tools_node)
     builder.add_node("approval", approval_node)
 
-    builder.add_edge(START, "assistant")
+    builder.add_edge(START, "agent")
     builder.add_conditional_edges(
-        "assistant",
+        "agent",
         route_after_assistant,
         {
             "tools": "tools",
@@ -107,9 +129,11 @@ def build_graph(llm: Any = None):
             END: END,
         },
     )
-    builder.add_edge("tools", "assistant")
+    builder.add_edge("tools", "agent")
     builder.add_edge("approval", END)
-    return builder.compile()
+
+    memory = checkpointer if checkpointer is not None else MemorySaver()
+    return builder.compile(checkpointer=memory)
 
 
 graph = build_graph()

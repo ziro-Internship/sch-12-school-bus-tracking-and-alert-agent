@@ -1,7 +1,10 @@
-services:
-  agent:
+﻿services:
+  bustrack-agent:
     build: .
+    container_name: bustrack-agent
     ports:
       - "8000:8000"
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     restart: unless-stopped
